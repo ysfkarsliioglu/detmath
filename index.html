@@ -3283,9 +3283,11 @@ function takePayment(id) {
   const n = Math.floor(Number(prompt(`Kaç derslik ödeme alındı? (Ders ücreti ${tl(fee)})`, "1")));
   if (!(n > 0)) return;
   const open = state.lessons.filter(l => l.studentId === id && l.done && !l.cancelled && !l.paid).sort((a, b) => atOf(a) - atOf(b)).slice(0, n);
+  const extra = n - open.length;
+  if (extra > 0) { state.credits = state.credits || {}; state.credits[id] = (state.credits[id] || 0) + extra * fee; }
   open.forEach(l => l.paid = true);
-  (state.payLog = state.payLog || []).push({ id: "p_" + Date.now(), studentId: id, name: (state.students.find(s => s.id === id) || {}).name, date: isoOf(new Date()), lessonIds: open.map(l => l.id), amount: open.reduce((a, l) => a + lessonFee(l), 0) });
-  saveData(); render(); showToast(`${open.length} ders ödendi olarak işlendi.`);
+  (state.payLog = state.payLog || []).push({ id: "p_" + Date.now(), studentId: id, name: (state.students.find(s => s.id === id) || {}).name, date: isoOf(new Date()), lessonIds: open.map(l => l.id), amount: open.reduce((a, l) => a + lessonFee(l), 0) + Math.max(extra, 0) * fee, credit: Math.max(extra, 0) * fee });
+  saveData(); render(); showToast(`${open.length} ders ödendi` + (extra > 0 ? `, ${extra} ders avans` : "") + " olarak işlendi.");
 }
 
 const basePayments = renderPayments;
@@ -3294,7 +3296,7 @@ renderPayments = function (el) {
   const stats = el.querySelectorAll(".stat-card");
   stats[1].querySelector(".stat-value").textContent = tl(state.students.reduce((a, s) => a + debtOf(s.id), 0));
   el.querySelector(".stats-grid").insertAdjacentHTML("afterend", `<div class="card"><div class="card-title">Öğrenci borçları (işlenen dersler)</div>
-    ${state.students.map(s => `<div class="study-task-row"><span>${s.name}: <strong>${tl(debtOf(s.id))}</strong></span>
+    ${state.students.map(s => `<div class="study-task-row"><span>${s.name}: <strong>${tl(debtOf(s.id))}</strong>${(state.credits || {})[s.id] > 0 ? ` · avans ${tl(state.credits[s.id])}` : ""}</span>
     <button class="btn btn-sm btn-success" onclick="takePayment('${s.id}')">Ödeme al</button></div>`).join("")}</div>`);
 };
 
@@ -3386,7 +3388,7 @@ sendAiPrompt = async function (preset = "") {
 <script>
 /* ===== DETMATH eklentileri: düzenleme, iptal/telafi, ücret geçmişi, özet, rapor, PIN ===== */
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const payLog = () => (state.payLog = state.payLog || []);
+const payLog = () => (state.payLog = (state.payLog || []).filter(p => p.lessonIds.length > 0 || p.amount > 0));
 const cfg = () => (state.settings = state.settings || {});
 let editingLesson = null;
 
@@ -3466,6 +3468,7 @@ function monthStats(prefix) {
 function undoPayment(id) {
   const p = payLog().find(x => x.id === id); if (!p || !confirm("Bu ödeme geri alınsın mı?")) return;
   state.lessons.forEach(l => { if (p.lessonIds.includes(l.id)) l.paid = false; });
+  if (p.credit && state.credits) state.credits[p.studentId] = Math.max(0, (state.credits[p.studentId] || 0) - p.credit);
   state.payLog = payLog().filter(x => x.id !== id); saveData(); render();
 }
 const basePay2 = renderPayments;
@@ -3475,7 +3478,7 @@ renderPayments = function (el) {
   el.insertAdjacentHTML("beforeend", `<div class="card"><div class="card-title">Bu ay özeti</div>
     <p>${m.n} ders yapıldı · kazanç ${tl(m.earned)} · tahsil edilen ${tl(m.got)} · iptal ${m.cancelled}</p></div>
     <div class="card"><div class="card-title">Ödeme geçmişi</div>${payLog().slice().reverse().slice(0, 20).map(p =>
-      `<div class="study-task-row"><span>${p.date} · ${esc(p.name)} · ${p.lessonIds.length} ders · <strong>${tl(p.amount)}</strong></span>
+      `<div class="study-task-row"><span>${p.date} · ${esc(p.name)} · ${p.lessonIds.length} ders${p.credit ? " + avans" : ""} · <strong>${tl(p.amount)}</strong></span>
       <button class="btn btn-sm" onclick="undoPayment('${p.id}')">Geri al</button></div>`).join("") || "<p>Henüz ödeme alınmadı.</p>"}</div>`);
 };
 
@@ -3730,6 +3733,22 @@ render();
 </script>
 <script>
 if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+<script>
+/* Peşin (avans) ödeme: işlenen ders yoksa para avans olarak tutulur, ders işlenince otomatik düşer */
+function applyCredits() {
+  const c = state.credits; if (!c) return;
+  state.students.forEach(s => {
+    let bal = c[s.id] || 0; if (bal <= 0) return;
+    state.lessons.filter(l => l.studentId === s.id && l.done && !l.cancelled && !l.paid).sort((a, b) => atOf(a) - atOf(b)).forEach(l => {
+      const f = lessonFee(l); if (f > 0 && bal >= f) { l.paid = true; bal -= f; }
+    });
+    c[s.id] = bal;
+  });
+}
+const baseSave6 = saveData;
+saveData = function () { applyCredits(); baseSave6(); };
+applyCredits(); render();
 </script>
 </body>
 </html>
